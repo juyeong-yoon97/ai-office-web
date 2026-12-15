@@ -21,6 +21,9 @@
 
 * { box-sizing: border-box; }
 
+/* hidden 속성은 display 값보다 우선합니다 (탭·게이트·턴 알약 숨김) */
+[hidden] { display: none !important; }
+
 html, body {
   margin: 0;
   padding: 0;
