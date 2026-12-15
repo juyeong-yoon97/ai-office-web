@@ -392,6 +392,7 @@
   function scheduleDeskPoll(delay) {
     if (state.deskTimer) clearTimeout(state.deskTimer);
     state.deskTimer = setTimeout(function () {
+      state.deskTimer = null;
       pollDesk().then(function () {
         if (hasWaitingDesk()) scheduleDeskPoll(DESK_POLL_MS);
       });
@@ -559,6 +560,7 @@
         state.deskSignature = '';
         renderFeed();
         renderDesk();
+        if (hasWaitingDesk() && !state.deskTimer) scheduleDeskPoll(2500);
         setText('room-sync', '마지막 동기화 ' + clockNow() + ' · 28초마다');
         if (showError) setComposerMessage('동기화했습니다.', true);
       })
