@@ -235,6 +235,8 @@ textarea:focus { border-color: #b9bdca; background: #fff; }
   margin-top: 12px;
 }
 
+.row-between .muted { min-width: 0; }
+
 .muted { font-size: 12px; color: var(--ink-faint); }
 
 .primary-button {
@@ -245,6 +247,8 @@ textarea:focus { border-color: #b9bdca; background: #fff; }
   border-radius: 12px;
   padding: 10px 18px;
   min-height: 42px;
+  white-space: nowrap;
+  flex: none;
 }
 .primary-button:disabled { opacity: 0.45; cursor: default; }
 

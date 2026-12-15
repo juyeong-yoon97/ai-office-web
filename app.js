@@ -378,7 +378,7 @@
           state.deskSignature = '';
           renderDesk();
         }
-        setText('desk-poll', '25초마다 확인합니다 · 마지막 확인 ' + clockNow());
+        setText('desk-poll', '25초 확인 · 마지막 ' + clockNow());
         scheduleDeskPoll(DESK_POLL_MS);
       })
       .catch(function (err) {
@@ -413,7 +413,7 @@
         state.deskSignature = '';
         renderDesk();
         if (currentPanel() === 'desk') {
-          setText('desk-poll', '25초마다 확인합니다 · 마지막 확인 ' + clockNow());
+          setText('desk-poll', '25초 확인 · 마지막 ' + clockNow());
         }
         mergeIntoFeed(items);
         ackVisible();
