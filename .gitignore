@@ -1,0 +1,7 @@
+.DS_Store
+Thumbs.db
+*.log
+
+# 로컬 전용 설정은 커밋하지 않습니다.
+# (config.js 는 클라이언트 ID·릴레이 주소만 담는 공개 파일이라 커밋합니다.)
+config.local.js
