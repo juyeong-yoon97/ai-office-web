@@ -545,12 +545,16 @@
       .then(function (data) {
         var items = (data && data.items) || [];
         state.feed = items;
-        state.desk = state.desk.map(function (item) {
-          var found = null;
-          items.forEach(function (candidate) {
-            if (candidate.id === item.id) found = candidate;
-          });
-          return found || item;
+        // 1회 질문은 새로고침해도 지시 탭에 남습니다.
+        var merged = {};
+        state.desk.forEach(function (item) {
+          merged[item.id] = item;
+        });
+        items.forEach(function (item) {
+          if (Number(item.max_turns || 1) === 1) merged[item.id] = item;
+        });
+        state.desk = Object.keys(merged).map(function (id) {
+          return merged[id];
         });
         state.deskSignature = '';
         renderFeed();
