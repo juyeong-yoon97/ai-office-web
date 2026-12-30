@@ -683,6 +683,8 @@ textarea:focus { border-color: #b9bdca; background: #fff; }
 
 @media (max-width: 360px) {
   .who { display: none; }
+  .tab { font-size: 12px; padding: 8px 4px; white-space: nowrap; letter-spacing: -0.02em; }
+  .tabs { gap: 4px; }
 }
 
 /* 데스크톱에서는 살짝 카드처럼 */
