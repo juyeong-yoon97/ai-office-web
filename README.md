@@ -90,3 +90,7 @@ python3 -m http.server 8766      # 이 폴더에서
 
 실제 릴레이에 붙은 상태의 로그인·폴링은 Render 주소와 Google 클라이언트 ID 를
 넣은 뒤 `https://juyeong-yoon97.github.io/ai-office-web/` 에서 확인합니다.
+
+## 변경 기록
+
+- 2026-12-31: 다자 토론방 탭 추가 (Gemini·Groq 즉시 토론, 메타 뮤즈·피클 릴레이 합류, 합의·결론 요약, 지난 토론 목록/삭제).
