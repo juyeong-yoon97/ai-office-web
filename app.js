@@ -16,10 +16,22 @@
   var KEY_TURNS = 'ai-office.turns';
   var KEY_TARGET = 'ai-office.target';
   var KEY_TAB = 'ai-office.tab';
+  var KEY_DEBATE_PEOPLE = 'ai-office.debate.people';
+  var KEY_DEBATE_ROUNDS = 'ai-office.debate.rounds';
+  var KEY_DEBATE_CURRENT = 'ai-office.debate.current';
 
   var DESK_POLL_MS = 25000; // 25초
   var ROOM_SYNC_MS = 28000; // 28초
+  var DEBATE_JOIN_POLL_MS = 20000; // 20초 — 뮤즈·피클 합류 확인
   var TURN_CHOICES = [4, 6, 8];
+  var DEBATE_ORDER = ['gemini', 'groq', 'muse', 'pickle'];
+  var DEBATE_ROUND_CHOICES = [1, 2, 3];
+  var DEBATE_META = {
+    gemini: { label: 'Gemini', role: '전략·리서치', avatar: 'G' },
+    groq: { label: 'Groq', role: '반박·교정', avatar: 'Q' },
+    muse: { label: '메타 뮤즈', role: '기획·초안', avatar: '뮤' },
+    pickle: { label: '피클', role: '사단장 · 지휘·배정·최종 검수·결론 보고', avatar: '피' }
+  };
 
   var state = {
     session: '',
@@ -37,7 +49,18 @@
     feedSignature: '',
     deskSignature: '',
     gisReady: false,
-    bound: false
+    bound: false,
+    debate: {
+      status: null,
+      people: { gemini: true, groq: true, muse: false, pickle: false },
+      rounds: 2,
+      running: false,
+      currentId: '',
+      detail: null,
+      list: [],
+      historySignature: '',
+      joinTimer: null
+    }
   };
 
   // ---------- 작은 도구들 -------------------------------------------
@@ -256,6 +279,12 @@
     state.feed = [];
     state.feedSignature = '';
     state.deskSignature = '';
+    state.debate.status = null;
+    state.debate.detail = null;
+    state.debate.currentId = '';
+    state.debate.list = [];
+    state.debate.historySignature = '';
+    remove(KEY_DEBATE_CURRENT);
     showGate(message || '로그아웃했습니다. 다시 로그인해 주세요.', true);
   }
 
@@ -268,6 +297,10 @@
       clearInterval(state.roomTimer);
       state.roomTimer = null;
     }
+    if (state.debate.joinTimer) {
+      clearTimeout(state.debate.joinTimer);
+      state.debate.joinTimer = null;
+    }
   }
 
   function enterApp() {
@@ -279,10 +312,13 @@
       setupTabs();
       setupDesk();
       setupComposer();
+      setupDebate();
       state.bound = true;
     }
     loadComposerState();
-    switchTab(read(KEY_TAB) === 'room' ? 'room' : 'desk', true);
+    loadDebateState();
+    var savedTab = read(KEY_TAB);
+    switchTab(savedTab === 'room' || savedTab === 'debate' ? savedTab : 'desk', true);
     syncFeed(false);
     if (state.roomTimer) clearInterval(state.roomTimer);
     state.roomTimer = setInterval(function () {
@@ -293,8 +329,7 @@
 
   // ---------- 탭 -----------------------------------------------------
   function setupTabs() {
-    var tabs = [$('tab-desk'), $('tab-room')];
-    tabs.forEach(function (tab) {
+    Array.prototype.forEach.call(document.querySelectorAll('.tabs .tab'), function (tab) {
       tab.addEventListener('click', function () {
         switchTab(tab.dataset.panel);
       });
@@ -302,24 +337,32 @@
   }
 
   function currentPanel() {
-    return $('panel-room') && !$('panel-room').hidden ? 'room' : 'desk';
+    if ($('panel-room') && !$('panel-room').hidden) return 'room';
+    if ($('panel-debate') && !$('panel-debate').hidden) return 'debate';
+    return 'desk';
   }
 
   function switchTab(name, silent) {
-    var isRoom = name === 'room';
-    $('panel-desk').hidden = isRoom;
-    $('panel-room').hidden = !isRoom;
-    $('tab-desk').classList.toggle('is-active', !isRoom);
-    $('tab-room').classList.toggle('is-active', isRoom);
-    $('tab-desk').setAttribute('aria-selected', String(!isRoom));
-    $('tab-room').setAttribute('aria-selected', String(isRoom));
+    if (name !== 'room' && name !== 'debate') name = 'desk';
+    $('panel-desk').hidden = name !== 'desk';
+    $('panel-room').hidden = name !== 'room';
+    $('panel-debate').hidden = name !== 'debate';
+    [['desk', 'tab-desk'], ['room', 'tab-room'], ['debate', 'tab-debate']].forEach(function (pair) {
+      var on = pair[0] === name;
+      var tab = $(pair[1]);
+      if (!tab) return;
+      tab.classList.toggle('is-active', on);
+      tab.setAttribute('aria-selected', String(on));
+    });
     if (!silent) write(KEY_TAB, name);
-    if (isRoom) {
+    if (name === 'room') {
       renderFeed();
       var feed = $('feed');
       if (feed) feed.scrollTop = feed.scrollHeight;
-    } else {
+    } else if (name === 'desk') {
       renderDesk();
+    } else {
+      enterDebateTab();
     }
     ackVisible();
   }
@@ -677,6 +720,7 @@
   function ackVisible() {
     if (!state.session) return;
     var panel = currentPanel();
+    if (panel === 'debate') return;
     var items = panel === 'room' ? state.feed : state.desk;
     var ids = [];
     items.forEach(function (item) {
@@ -687,6 +731,468 @@
     });
     if (!ids.length) return;
     api('/api/muse-chat/ack', { method: 'POST', body: { ids: ids } }).catch(function () {});
+  }
+
+  // ---------- 다자 토론방 --------------------------------------------
+  function setupDebate() {
+    Array.prototype.forEach.call(document.querySelectorAll('#panel-debate .chip[data-debater]'), function (chip) {
+      chip.addEventListener('click', function () {
+        var id = chip.dataset.debater;
+        if (!DEBATE_META[id]) return;
+        if (!state.debate.people[id] && !debateConnected(id)) {
+          setDebateMessage(DEBATE_META[id].label + '가 서버에 연결되지 않았습니다. (키 미설정)', false);
+          return;
+        }
+        state.debate.people[id] = !state.debate.people[id];
+        syncDebateChips();
+        saveDebatePrefs();
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('#debate-rounds .pill'), function (pill) {
+      pill.addEventListener('click', function () {
+        var rounds = parseInt(pill.dataset.rounds, 10);
+        if (DEBATE_ROUND_CHOICES.indexOf(rounds) === -1) return;
+        state.debate.rounds = rounds;
+        saveDebatePrefs();
+        syncDebateRounds();
+      });
+    });
+    $('debate-start').addEventListener('click', startDebate);
+    $('debate-topic').addEventListener('keydown', function (event) {
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') startDebate();
+    });
+    $('debate-result').addEventListener('click', function (event) {
+      var target = event.target;
+      if (target && target.dataset && target.dataset.action === 'delete-debate') {
+        deleteDebate(target.dataset.id);
+      }
+    });
+    $('debate-history').addEventListener('click', function (event) {
+      var node = event.target;
+      while (node && node !== this && !(node.dataset && node.dataset.id)) node = node.parentNode;
+      if (node && node !== this && node.dataset && node.dataset.id) openDebate(node.dataset.id);
+    });
+    syncDebateChips();
+    syncDebateRounds();
+  }
+
+  function saveDebatePrefs() {
+    try {
+      write(KEY_DEBATE_PEOPLE, JSON.stringify(state.debate.people));
+      write(KEY_DEBATE_ROUNDS, String(state.debate.rounds));
+    } catch (err) {}
+  }
+
+  function loadDebateState() {
+    try {
+      var saved = JSON.parse(read(KEY_DEBATE_PEOPLE) || 'null');
+      if (saved && typeof saved === 'object') {
+        DEBATE_ORDER.forEach(function (id) {
+          state.debate.people[id] = !!saved[id];
+        });
+      }
+    } catch (err) {}
+    var rounds = parseInt(read(KEY_DEBATE_ROUNDS), 10);
+    if (DEBATE_ROUND_CHOICES.indexOf(rounds) !== -1) state.debate.rounds = rounds;
+    state.debate.currentId = read(KEY_DEBATE_CURRENT) || '';
+    state.debate.historySignature = '';
+    syncDebateChips();
+    syncDebateRounds();
+  }
+
+  function debateConnected(id) {
+    var list = (state.debate.status && state.debate.status.participants) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) return !!list[i].connected;
+    }
+    return true;
+  }
+
+  function syncDebateChips() {
+    Array.prototype.forEach.call(document.querySelectorAll('#panel-debate .chip[data-debater]'), function (chip) {
+      var id = chip.dataset.debater;
+      var connected = debateConnected(id);
+      var on = !!state.debate.people[id] && connected;
+      chip.classList.toggle('is-active', on);
+      chip.classList.toggle('is-unavailable', !connected);
+      chip.setAttribute('aria-pressed', String(on));
+      chip.title = connected ? '' : DEBATE_META[id].label + '가 서버에 연결되지 않았습니다.';
+    });
+  }
+
+  function syncDebateRounds() {
+    Array.prototype.forEach.call(document.querySelectorAll('#debate-rounds .pill'), function (pill) {
+      pill.classList.toggle('is-active', parseInt(pill.dataset.rounds, 10) === state.debate.rounds);
+    });
+  }
+
+  function setDebateMessage(message, isInfo) {
+    var node = $('debate-message');
+    if (!node) return;
+    node.textContent = message || '';
+    node.className = 'muted debate-message' + (isInfo ? '' : ' is-error');
+  }
+
+  function debateStatusLabel(status) {
+    if (status === 'completed') return '토론 완료';
+    if (status === 'partial') return '일부만 완료';
+    if (status === 'failed') return '실패';
+    if (status === 'queued') return '릴레이 합류 대기';
+    if (status === 'running') return '진행 중';
+    return status || '';
+  }
+
+  function enterDebateTab() {
+    if (!state.session) return;
+    refreshDebateStatus();
+    loadDebateList().then(function () {
+      if (state.debate.currentId && (!state.debate.detail || state.debate.detail.id !== state.debate.currentId)) {
+        openDebate(state.debate.currentId, true);
+      } else if (state.debate.detail) {
+        renderDebate(state.debate.detail);
+        scheduleDebateJoinPoll();
+      } else {
+        renderDebate(null);
+      }
+    });
+  }
+
+  function refreshDebateStatus() {
+    if (!state.session) return Promise.resolve();
+    return api('/api/debate/status')
+      .then(function (data) {
+        state.debate.status = data;
+        renderDebateBadges((data && data.participants) || []);
+        syncDebateChips();
+      })
+      .catch(function (err) {
+        if (err.sessionExpired) return;
+        var wrap = $('debate-badges');
+        if (!wrap) return;
+        wrap.innerHTML = '';
+        var note = el('span', 'muted');
+        note.textContent = '연결 상태를 확인하지 못했습니다: ' + err.message;
+        wrap.appendChild(note);
+      });
+  }
+
+  function renderDebateBadges(participants) {
+    var wrap = $('debate-badges');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    if (!participants.length) {
+      var empty = el('span', 'muted');
+      empty.textContent = '연결 정보가 없습니다.';
+      wrap.appendChild(empty);
+      return;
+    }
+    participants.forEach(function (p) {
+      var badge = el('span', 'debate-badge ' + (p.connected ? 'is-on' : 'is-off'));
+      badge.title = p.label + ' · ' + (p.role || '');
+      badge.appendChild(el('span', 'status-dot ' + (p.connected ? 'is-done' : 'is-off')));
+      var name = el('strong');
+      name.textContent = p.label;
+      badge.appendChild(name);
+      var sub = el('span', 'debate-badge-sub');
+      if (p.kind === 'instant') {
+        sub.textContent = p.connected ? (p.model || '연결됨') : '키 미설정';
+      } else {
+        sub.textContent = '릴레이' + (p.pending ? ' · 대기 ' + p.pending : '');
+      }
+      badge.appendChild(sub);
+      wrap.appendChild(badge);
+    });
+  }
+
+  function startDebate() {
+    if (state.debate.running) return;
+    var input = $('debate-topic');
+    var topic = input.value.trim();
+    if (!topic) {
+      setDebateMessage('토론 주제를 적어 주세요.', false);
+      input.focus();
+      return;
+    }
+    var people = DEBATE_ORDER.filter(function (id) {
+      return state.debate.people[id] && debateConnected(id);
+    });
+    if (!people.length) {
+      setDebateMessage('참여할 AI 를 하나 이상 골라 주세요.', false);
+      return;
+    }
+    state.debate.running = true;
+    $('debate-start').disabled = true;
+    setDebateMessage('토론 중… Gemini·Groq 가 발언을 만들고 있습니다. 보통 15~40초 걸립니다.', true);
+    api('/api/debate/run', {
+      method: 'POST',
+      body: { topic: topic, participants: people, rounds: state.debate.rounds }
+    })
+      .then(function (data) {
+        var debate = data && data.debate;
+        if (debate) {
+          input.value = '';
+          state.debate.currentId = debate.id;
+          state.debate.detail = debate;
+          write(KEY_DEBATE_CURRENT, debate.id);
+          renderDebate(debate);
+          scheduleDebateJoinPoll();
+          setDebateMessage(debateStatusLabel(debate.status) + ' · ' + (debate.errors && debate.errors.length ? debate.errors.length + '건 실패 포함' : '모든 발언 완료'), true);
+          loadDebateList();
+          refreshDebateStatus();
+        }
+      })
+      .catch(function (err) {
+        if (err.sessionExpired) return;
+        setDebateMessage(err.message, false);
+        // 실패한 토론도 서버에 저장되므로 목록을 다시 불러옵니다.
+        loadDebateList();
+      })
+      .then(function () {
+        state.debate.running = false;
+        $('debate-start').disabled = false;
+      });
+  }
+
+  function loadDebateList() {
+    if (!state.session) return Promise.resolve();
+    return api('/api/debate/list?limit=20')
+      .then(function (data) {
+        state.debate.list = (data && data.debates) || [];
+        renderDebateHistory();
+      })
+      .catch(function () {});
+  }
+
+  function openDebate(id, silent) {
+    if (!id || !state.session) return Promise.resolve();
+    return api('/api/debate/' + encodeURIComponent(id))
+      .then(function (data) {
+        var debate = data && data.debate;
+        if (!debate) return;
+        state.debate.currentId = debate.id;
+        state.debate.detail = debate;
+        write(KEY_DEBATE_CURRENT, debate.id);
+        renderDebate(debate);
+        renderDebateHistory();
+        scheduleDebateJoinPoll();
+      })
+      .catch(function (err) {
+        if (err.sessionExpired) return;
+        if (err.status === 404) {
+          state.debate.currentId = '';
+          state.debate.detail = null;
+          remove(KEY_DEBATE_CURRENT);
+          renderDebate(null);
+          renderDebateHistory();
+          return;
+        }
+        if (!silent) setDebateMessage('토론을 불러오지 못했습니다: ' + err.message, false);
+      });
+  }
+
+  function deleteDebate(id) {
+    if (!id) return;
+    if (!window.confirm('이 토론 기록을 삭제할까요?')) return;
+    api('/api/debate/' + encodeURIComponent(id), { method: 'DELETE' })
+      .then(function () {
+        if (state.debate.currentId === id) {
+          state.debate.currentId = '';
+          state.debate.detail = null;
+          remove(KEY_DEBATE_CURRENT);
+          renderDebate(null);
+        }
+        setDebateMessage('토론을 삭제했습니다.', true);
+        loadDebateList();
+      })
+      .catch(function (err) {
+        if (!err.sessionExpired) setDebateMessage('삭제하지 못했습니다: ' + err.message, false);
+      });
+  }
+
+  function scheduleDebateJoinPoll() {
+    if (state.debate.joinTimer) {
+      clearTimeout(state.debate.joinTimer);
+      state.debate.joinTimer = null;
+    }
+    var detail = state.debate.detail;
+    if (!detail || !detail.relay_requests || !detail.relay_requests.length) return;
+    if ((detail.joined || []).length >= detail.relay_requests.length) return;
+    state.debate.joinTimer = setTimeout(function () {
+      state.debate.joinTimer = null;
+      if (!state.session || document.hidden) return;
+      if (currentPanel() !== 'debate') return; // 다른 탭에 있으면 들어올 때 갱신
+      openDebate(state.debate.currentId, true);
+    }, DEBATE_JOIN_POLL_MS);
+  }
+
+  function renderDebateHistory() {
+    var host = $('debate-history');
+    var wrap = $('debate-history-wrap');
+    if (!host || !wrap) return;
+    var list = state.debate.list || [];
+    var signature = JSON.stringify(list.map(function (d) {
+      return [d.id, d.status, d.turn_count, d.joined, state.debate.currentId === d.id];
+    }));
+    if (signature === state.debate.historySignature) return;
+    state.debate.historySignature = signature;
+    host.innerHTML = '';
+    wrap.hidden = !list.length;
+    list.forEach(function (d) {
+      var item = el('button', 'debate-history-item' + (d.id === state.debate.currentId ? ' is-active' : ''));
+      item.type = 'button';
+      item.dataset.id = d.id;
+      var top = el('span', 'debate-history-top');
+      var st = el('span', 'debate-history-status is-' + (d.status || 'running'));
+      st.textContent = debateStatusLabel(d.status);
+      top.appendChild(st);
+      var when = el('span', 'muted');
+      when.textContent = timeLabel(d.created_at) + ' · ' + (d.turn_count || 0) + '개 발언';
+      top.appendChild(when);
+      item.appendChild(top);
+      var topic = el('span', 'debate-history-topic');
+      topic.textContent = d.topic || '';
+      item.appendChild(topic);
+      var preview = el('span', 'debate-history-preview');
+      preview.textContent = d.summary_preview || '아직 발언이 없습니다.';
+      item.appendChild(preview);
+      host.appendChild(item);
+    });
+  }
+
+  function debateBubble(turn) {
+    var speaker = turn.speaker || 'gemini';
+    var meta = DEBATE_META[speaker] || { label: turn.label || 'AI', role: turn.role || '', avatar: 'A' };
+    var row = el('div', 'msg-agent is-' + speaker);
+    var avatar = el('span', 'avatar avatar-' + speaker);
+    avatar.textContent = meta.avatar;
+    row.appendChild(avatar);
+    var body = el('div', 'msg-body');
+    var name = el('div', 'msg-name');
+    name.textContent = meta.label + ' · ' + (turn.role || meta.role || '');
+    body.appendChild(name);
+    var bubble = el('div', 'bubble');
+    bubble.textContent = turn.text || '';
+    body.appendChild(bubble);
+    var bits = [];
+    if (turn.phase === 'join') bits.push('릴레이 합류');
+    if (turn.model) bits.push(turn.model);
+    if (turn.elapsed_ms != null) bits.push((turn.elapsed_ms / 1000).toFixed(1) + '초');
+    if (turn.at) bits.push(timeLabel(turn.at));
+    var metaLine = el('div', 'turn-meta');
+    metaLine.textContent = bits.join(' · ');
+    body.appendChild(metaLine);
+    row.appendChild(body);
+    return row;
+  }
+
+  function renderDebate(debate) {
+    var host = $('debate-result');
+    if (!host) return;
+    host.innerHTML = '';
+    if (!debate) {
+      var empty = el('p', 'empty-note');
+      empty.textContent = "아직 토론이 없습니다. 주제를 적고 '토론 시작'을 눌러 주세요.";
+      host.appendChild(empty);
+      return;
+    }
+
+    var head = el('div', 'card debate-head-card');
+    var row = el('div', 'debate-head-row');
+    var status = el('span', 'debate-status is-' + (debate.status || 'running'));
+    status.textContent = debateStatusLabel(debate.status);
+    row.appendChild(status);
+    var right = el('span', 'debate-head-right');
+    var meta = el('span', 'muted');
+    meta.textContent = timeLabel(debate.created_at) + (debate.elapsed_ms != null ? ' · ' + (debate.elapsed_ms / 1000).toFixed(1) + '초' : '');
+    right.appendChild(meta);
+    var del = el('button', 'ghost-button debate-delete');
+    del.type = 'button';
+    del.dataset.action = 'delete-debate';
+    del.dataset.id = debate.id;
+    del.textContent = '삭제';
+    right.appendChild(del);
+    row.appendChild(right);
+    head.appendChild(row);
+
+    var topic = el('div', 'debate-topic-text');
+    topic.textContent = debate.topic || '';
+    head.appendChild(topic);
+
+    var sub = el('div', 'debate-sub');
+    sub.textContent = (debate.rounds || 1) + '라운드 · ' + (debate.participants || []).map(function (id) {
+      return (DEBATE_META[id] && DEBATE_META[id].label) || id;
+    }).join(', ');
+    head.appendChild(sub);
+    host.appendChild(head);
+
+    var turns = debate.turns || [];
+    if (turns.length) {
+      var turnHost = el('div', 'debate-turns');
+      var lastRound = 'init';
+      turns.forEach(function (turn) {
+        var roundKey = turn.phase === 'join' ? 'join' : 'r' + turn.round;
+        if (roundKey !== lastRound) {
+          lastRound = roundKey;
+          var divider = el('div', 'group-divider');
+          divider.textContent = turn.phase === 'join' ? '릴레이 합류' : (turn.round || 1) + '/' + (debate.rounds || 1) + '라운드';
+          turnHost.appendChild(divider);
+        }
+        turnHost.appendChild(debateBubble(turn));
+      });
+      host.appendChild(turnHost);
+    }
+
+    var errors = debate.errors || [];
+    if (errors.length) {
+      var errCard = el('div', 'debate-error-card');
+      var errTitle = el('strong');
+      errTitle.textContent = '응답하지 못한 호출 ' + errors.length + '건';
+      errCard.appendChild(errTitle);
+      errors.forEach(function (e) {
+        var where = [];
+        if (e.round) where.push(e.round + '라운드');
+        if (e.speaker) where.push((DEBATE_META[e.speaker] && DEBATE_META[e.speaker].label) || e.speaker);
+        if (e.phase === 'summary') where.push('요약');
+        var line = el('p');
+        line.textContent = (where.length ? where.join(' · ') + ': ' : '') + (e.message || e.code || '오류');
+        errCard.appendChild(line);
+      });
+      host.appendChild(errCard);
+    }
+
+    if (debate.summary && debate.summary.text) {
+      var sumCard = el('div', 'debate-summary-card');
+      var sumTitle = el('h3');
+      sumTitle.textContent = '🤝 합의·결론 요약';
+      sumCard.appendChild(sumTitle);
+      var sumText = el('div', 'debate-summary-text');
+      sumText.textContent = debate.summary.text;
+      sumCard.appendChild(sumText);
+      var sumBy = el('div', 'debate-summary-by');
+      sumBy.textContent =
+        (debate.summary.label || '') + ' · ' + (debate.summary.model || '') +
+        (debate.summary.elapsed_ms != null ? ' · ' + (debate.summary.elapsed_ms / 1000).toFixed(1) + '초' : '');
+      sumCard.appendChild(sumBy);
+      host.appendChild(sumCard);
+    }
+
+    var requests = debate.relay_requests || [];
+    if (requests.length) {
+      var joined = {};
+      (debate.joined || []).forEach(function (j) {
+        joined[j.participant] = j;
+      });
+      var joinCard = el('div', 'debate-join-card');
+      requests.forEach(function (r) {
+        var isIn = !!joined[r.participant];
+        var line = el('p');
+        line.textContent = isIn
+          ? '✅ ' + (r.label || r.participant) + ' 합류 완료 (' + timeLabel(joined[r.participant].at) + ')'
+          : '⏳ ' + (r.label || r.participant) + ' 합류 대기 중 — 다음 폴링(최대 5분) 때 답이 이 토론에 붙습니다.';
+        joinCard.appendChild(line);
+      });
+      host.appendChild(joinCard);
+    }
   }
 
   // ---------- 입력창 ------------------------------------------------
@@ -745,6 +1251,10 @@
       if (document.hidden || !state.session) return;
       syncFeed(false);
       if (hasWaitingDesk()) pollDesk();
+      if (currentPanel() === 'debate') {
+        refreshDebateStatus();
+        if (state.debate.currentId) openDebate(state.debate.currentId, true);
+      }
       ackVisible();
     });
   }

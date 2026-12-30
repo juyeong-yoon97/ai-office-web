@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#191919" />
-  <title>AI 비서실 · 피클 AI × 메타 뮤즈</title>
+  <title>AI 비서실 · 피클 AI × 메타 뮤즈 × Gemini × Groq</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -39,6 +39,7 @@
       <nav class="tabs" role="tablist" aria-label="화면 선택">
         <button id="tab-desk" class="tab is-active" role="tab" aria-selected="true" aria-controls="panel-desk" data-panel="desk" type="button">비서실 지시</button>
         <button id="tab-room" class="tab" role="tab" aria-selected="false" aria-controls="panel-room" data-panel="room" type="button">에이전트 채팅방</button>
+        <button id="tab-debate" class="tab" role="tab" aria-selected="false" aria-controls="panel-debate" data-panel="debate" type="button">다자 토론방</button>
       </nav>
 
       <!-- 탭 1 : 비서실 지시 ----------------------------------------->
@@ -103,6 +104,56 @@
             <button id="room-send" class="primary-button" type="button">보내기</button>
           </div>
           <p id="room-message" class="composer-message" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <!-- 탭 3 : 다자 토론방 ----------------------------------------->
+      <section id="panel-debate" class="panel panel-debate" role="tabpanel" aria-labelledby="tab-debate" hidden>
+        <div class="card">
+          <p class="field-label" id="debate-status-label">AI 연결 상태</p>
+          <div id="debate-badges" class="debate-badges" aria-labelledby="debate-status-label" aria-live="polite">
+            <span class="muted">연결 상태 확인 중…</span>
+          </div>
+
+          <label class="field-label" for="debate-topic">토론 주제</label>
+          <textarea id="debate-topic" rows="3" maxlength="1000" placeholder="예: 무료 AI 로 네이버 블로그 글쓰기 속도를 올리는 방법"></textarea>
+
+          <p class="field-label" id="debate-people-label">참여 AI</p>
+          <div class="chips debate-chips" role="group" aria-labelledby="debate-people-label">
+            <button class="chip is-active" data-debater="gemini" aria-pressed="true" type="button">
+              <span class="avatar avatar-gemini" aria-hidden="true">G</span>Gemini
+            </button>
+            <button class="chip is-active" data-debater="groq" aria-pressed="true" type="button">
+              <span class="avatar avatar-groq" aria-hidden="true">Q</span>Groq
+            </button>
+            <button class="chip" data-debater="muse" aria-pressed="false" type="button">
+              <span class="avatar avatar-muse" aria-hidden="true">뮤</span>메타 뮤즈
+            </button>
+            <button class="chip" data-debater="pickle" aria-pressed="false" type="button">
+              <span class="avatar avatar-pickle" aria-hidden="true">피</span>피클
+            </button>
+          </div>
+
+          <p class="field-label" id="debate-rounds-label">라운드</p>
+          <div class="pills debate-rounds" id="debate-rounds" role="group" aria-labelledby="debate-rounds-label">
+            <button class="pill" data-rounds="1" type="button">1라운드</button>
+            <button class="pill is-active" data-rounds="2" type="button">2라운드</button>
+            <button class="pill" data-rounds="3" type="button">3라운드</button>
+          </div>
+
+          <div class="row-between">
+            <span id="debate-message" class="muted debate-message" role="status" aria-live="polite">Gemini·Groq는 바로, 메타 뮤즈·피클은 릴레이로 합류합니다.</span>
+            <button id="debate-start" class="primary-button" type="button">토론 시작</button>
+          </div>
+        </div>
+
+        <div id="debate-result" class="debate-result">
+          <p class="empty-note">아직 토론이 없습니다. 주제를 적고 '토론 시작'을 눌러 주세요.</p>
+        </div>
+
+        <div id="debate-history-wrap" class="debate-history-wrap" hidden>
+          <p class="field-label">지난 토론</p>
+          <div id="debate-history" class="debate-history"></div>
         </div>
       </section>
     </section>
