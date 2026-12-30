@@ -739,7 +739,7 @@
       chip.addEventListener('click', function () {
         var id = chip.dataset.debater;
         if (!DEBATE_META[id]) return;
-        if (!state.debate.people[id] && !debateConnected(id)) {
+        if (!debateConnected(id)) {
           setDebateMessage(DEBATE_META[id].label + '가 서버에 연결되지 않았습니다. (키 미설정)', false);
           return;
         }
